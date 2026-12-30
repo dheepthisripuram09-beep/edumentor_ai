@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { FileQuestion, CheckCircle2, XCircle, Loader2, Award, RotateCcw } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { motion } from 'framer-motion';
+import { FileQuestion, CheckCircle2, XCircle, Loader2, Award, RotateCcw, PlusCircle } from 'lucide-react';
 import { generateQuizQuestions } from '../services/geminiService';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 
@@ -8,6 +8,8 @@ const QuizGenerator = () => {
   const [topic, setTopic] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [quizData, setQuizData] = useState(null);
+  const [error, setError] = useState('');
+  const requestIdRef = useRef(0);
   
   // Quiz State
   const [currentQuestionIdx, setCurrentQuestionIdx] = useState(0);
@@ -19,21 +21,41 @@ const QuizGenerator = () => {
   // Persisted Stats
   const [savedScores, setSavedScores] = useLocalStorage('edumentor_quiz_scores', []);
 
-  const handleGenerate = async (e) => {
-    e.preventDefault();
-    if (!topic.trim()) return;
-    
-    setIsGenerating(true);
-    // Reset state
+  const resetQuizState = () => {
     setCurrentQuestionIdx(0);
     setScore(0);
     setShowResults(false);
     setSelectedOption(null);
     setIsSubmitted(false);
-    
-    const questions = await generateQuizQuestions(topic);
-    setQuizData({ topic, questions });
-    setIsGenerating(false);
+  };
+
+  const startQuizForTopic = async (rawTopic) => {
+    const cleanTopic = rawTopic.trim();
+    if (!cleanTopic) return;
+
+    const currentRequestId = ++requestIdRef.current;
+    setIsGenerating(true);
+    setError('');
+    setQuizData(null);
+    resetQuizState();
+
+    try {
+      const questions = await generateQuizQuestions(cleanTopic);
+      if (currentRequestId !== requestIdRef.current) return;
+      setQuizData({ topic: cleanTopic, questions });
+    } catch (err) {
+      if (currentRequestId !== requestIdRef.current) return;
+      setError(err.message || 'Failed to generate quiz questions. Please try again.');
+    } finally {
+      if (currentRequestId === requestIdRef.current) {
+        setIsGenerating(false);
+      }
+    }
+  };
+
+  const handleGenerate = async (e) => {
+    e.preventDefault();
+    await startQuizForTopic(topic);
   };
 
   const handleOptionSelect = (option) => {
@@ -61,21 +83,31 @@ const QuizGenerator = () => {
       setSelectedOption(null);
       setIsSubmitted(false);
     } else {
-      // Quiz complete
+      // Quiz complete (score already includes the submitted last question)
       setShowResults(true);
       const newScoreRecord = {
         topic: quizData.topic,
-        score: score + (selectedOption === quizData.questions[currentQuestionIdx].correctAnswer ? 1 : 0),
+        score,
         total: quizData.questions.length,
         date: new Date().toISOString()
       };
-      setSavedScores([...savedScores, newScoreRecord]);
+      setSavedScores(prev => [...prev, newScoreRecord]);
     }
   };
 
   const resetQuiz = () => {
+    requestIdRef.current += 1;
+    setIsGenerating(false);
     setQuizData(null);
     setTopic('');
+    setError('');
+    resetQuizState();
+  };
+
+  const handleSameTopicAnotherQuiz = async () => {
+    const previousTopic = quizData?.topic || topic;
+    setTopic(previousTopic);
+    await startQuizForTopic(previousTopic);
   };
 
   return (
@@ -108,6 +140,11 @@ const QuizGenerator = () => {
               disabled={isGenerating}
               required
             />
+            {error && (
+              <div className="mb-6 p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm text-left">
+                {error}
+              </div>
+            )}
             <button
               type="submit"
               disabled={isGenerating || !topic.trim()}
@@ -132,14 +169,24 @@ const QuizGenerator = () => {
           animate={{ opacity: 1, scale: 1 }}
           className="glass-panel rounded-2xl overflow-hidden"
         >
-          <div className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 p-6 flex justify-between items-center">
+          <div className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700 p-6 flex justify-between items-center gap-4">
             <div>
               <h3 className="text-sm font-semibold text-primary-600 dark:text-primary-400 uppercase tracking-wider mb-1">Topic: {quizData.topic}</h3>
               <div className="text-sm text-slate-500 dark:text-slate-400">Question {currentQuestionIdx + 1} of {quizData.questions.length}</div>
             </div>
-            <div className="text-right">
-              <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Current Score</div>
-              <div className="text-2xl font-bold text-slate-900 dark:text-white">{score}</div>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={resetQuiz}
+                className="px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-primary-400 rounded-lg transition-colors flex items-center gap-1.5"
+              >
+                <PlusCircle className="h-4 w-4" />
+                New Quiz
+              </button>
+              <div className="text-right">
+                <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Current Score</div>
+                <div className="text-2xl font-bold text-slate-900 dark:text-white">{score}</div>
+              </div>
             </div>
           </div>
           
@@ -229,11 +276,20 @@ const QuizGenerator = () => {
           
           <div className="flex flex-col sm:flex-row justify-center gap-4">
             <button
+              type="button"
+              onClick={handleSameTopicAnotherQuiz}
+              className="px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-xl font-semibold flex items-center justify-center transition-colors"
+            >
+              <PlusCircle className="mr-2 h-5 w-5" />
+              New Quiz (Same Topic)
+            </button>
+            <button
+              type="button"
               onClick={resetQuiz}
               className="px-8 py-4 glass-panel hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white rounded-xl font-semibold flex items-center justify-center transition-colors"
             >
               <RotateCcw className="mr-2 h-5 w-5" />
-              Take Another Quiz
+              Choose Another Topic
             </button>
           </div>
         </motion.div>
